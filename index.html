@@ -143,7 +143,7 @@ let now = new Date();
 let current = new Date(now.getFullYear(), now.getMonth(), 1);
 let calendarRef = null;
 let isSyncReady = false;
-let isSaving = false;
+let saveQueue = Promise.resolve();
 
 const $ = id => document.getElementById(id);
 const setStatus = msg => { $("status").textContent = msg; };
@@ -152,19 +152,21 @@ const key = (y, m, d) =>
 
 function save() {
   if (!isSyncReady || !calendarRef) {
-    setStatus("오프라인/미연결 상태: 현재 브라우저 화면에서만 동작 중");
+    setStatus("미연결 상태: 현재 화면에만 반영됨");
     return;
   }
-  isSaving = true;
+  const snapshotPeople = JSON.parse(JSON.stringify(people));
+  const snapshotUnavailable = JSON.parse(JSON.stringify(unavailable));
+
   setStatus("저장 중...");
-  calendarRef.set({
-    people: people,
-    unavailable: unavailable
-  }).then(() => {
-    isSaving = false;
+  saveQueue = saveQueue.then(() =>
+    calendarRef.set({
+      people: snapshotPeople,
+      unavailable: snapshotUnavailable
+    })
+  ).then(() => {
     setStatus("실시간 동기화 연결됨 (저장 완료)");
   }).catch(error => {
-    isSaving = false;
     console.error("저장 실패:", error);
     setStatus("저장 실패: " + error.code + " (" + error.message + ")");
   });
@@ -182,4 +184,252 @@ function removePerson(targetId) {
   const nextUnavailable = {};
   Object.keys(unavailable).forEach(dateKey => {
     const filtered = (unavailable[dateKey] || []).filter(id => id !== targetId);
-    if (filtered.length)
+    if (filtered.length) {
+      nextUnavailable[dateKey] = filtered;
+    }
+  });
+  unavailable = nextUnavailable;
+
+  if (activeId === targetId) {
+    activeId = people.length ? people[0].id : null;
+  }
+
+  render();
+  save();
+}
+
+function renderPeople() {
+  $("people").replaceChildren();
+  $("legend").replaceChildren();
+
+  if (!people.length) {
+    const emptyMsg = document.createElement("span");
+    emptyMsg.style.color = "#888";
+    emptyMsg.style.fontSize = "13px";
+    emptyMsg.textContent = "아직 등록된 참여자가 없어요. 아래에서 이름을 추가해 주세요.";
+    $("people").append(emptyMsg);
+    return;
+  }
+
+  people.forEach(p => {
+    const chip = document.createElement("div");
+    chip.className = "person-chip" + (p.id === activeId ? " active" : "");
+    chip.style.background = p.color;
+
+    const selectBtn = document.createElement("button");
+    selectBtn.type = "button";
+    selectBtn.className = "person-select";
+    selectBtn.textContent = p.name + (p.id === activeId ? " ✓" : "");
+    selectBtn.onclick = () => {
+      activeId = p.id;
+      render();
+    };
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "person-del";
+    delBtn.title = `${p.name} 삭제`;
+    delBtn.setAttribute("aria-label", `${p.name} 삭제`);
+    delBtn.textContent = "×";
+    delBtn.onclick = e => {
+      e.stopPropagation();
+      removePerson(p.id);
+    };
+
+    chip.append(selectBtn, delBtn);
+    $("people").append(chip);
+
+    const label = document.createElement("span");
+    const dot = document.createElement("i");
+    dot.className = "dot";
+    dot.style.background = p.color;
+    label.append(dot, document.createTextNode(p.name));
+    $("legend").append(label);
+  });
+}
+
+function renderCalendar() {
+  const y = current.getFullYear();
+  const m = current.getMonth();
+  $("month").textContent = `${y}년 ${m + 1}월`;
+  const cal = $("calendar");
+  cal.replaceChildren();
+
+  ["일", "월", "화", "수", "목", "금", "토"].forEach(day => {
+    const el = document.createElement("div");
+    el.className = "weekday";
+    el.textContent = day;
+    cal.append(el);
+  });
+
+  const first = new Date(y, m, 1).getDay();
+  const last = new Date(y, m + 1, 0).getDate();
+
+  for (let i = 0; i < first; i++) {
+    const empty = document.createElement("div");
+    empty.className = "day empty";
+    cal.append(empty);
+  }
+
+  for (let d = 1; d <= last; d++) {
+    const dateKey = key(y, m, d);
+    const blocked = unavailable[dateKey] || [];
+    const cell = document.createElement("div");
+    cell.className = "day";
+
+    const number = document.createElement("div");
+    number.className = "number";
+    number.textContent = d;
+    cell.append(number);
+
+    const names = document.createElement("div");
+    names.className = "names";
+
+    blocked.forEach(id => {
+      const person = people.find(p => p.id === id);
+      if (person) {
+        const tag = document.createElement("div");
+        tag.textContent = person.name;
+        tag.style.color = "#333";
+        tag.style.background = person.color;
+        tag.style.borderRadius = "4px";
+        tag.style.marginTop = "2px";
+        names.append(tag);
+      }
+    });
+    cell.append(names);
+
+    const count = document.createElement("div");
+    count.className = "count";
+    count.textContent = `${Math.max(0, people.length - blocked.length)}명 가능`;
+    cell.append(count);
+
+    cell.onclick = () => {
+      if (!activeId || !people.some(p => p.id === activeId)) {
+        alert("먼저 참여자를 추가하거나 선택해 주세요.");
+        return;
+      }
+      const list = unavailable[dateKey] || [];
+      if (list.includes(activeId)) {
+        unavailable[dateKey] = list.filter(id => id !== activeId);
+      } else {
+        unavailable[dateKey] = [...list, activeId];
+      }
+      if (!unavailable[dateKey].length) {
+        delete unavailable[dateKey];
+      }
+      renderCalendar();
+      renderSummary();
+      save();
+    };
+    cal.append(cell);
+  }
+}
+
+function renderSummary() {
+  const y = current.getFullYear();
+  const m = current.getMonth();
+  const last = new Date(y, m + 1, 0).getDate();
+  const results = [];
+
+  for (let d = 1; d <= last; d++) {
+    const blocked = unavailable[key(y, m, d)] || [];
+    results.push({ day: d, count: Math.max(0, people.length - blocked.length) });
+  }
+
+  const max = results.length ? Math.max(...results.map(r => r.count)) : 0;
+  const best = results.filter(r => r.count === max && max > 0);
+
+  const box = $("summary");
+  box.replaceChildren();
+
+  const p = document.createElement("div");
+  p.textContent = max > 0
+    ? `가장 많은 사람이 가능한 날짜: ${best.map(r => r.day + "일").join(", ")}`
+    : "참여자를 추가하거나 일정을 표시해 주세요.";
+  box.append(p);
+
+  const strong = document.createElement("strong");
+  strong.textContent = max > 0 ? `${max}명 참석 가능` : "";
+  box.append(strong);
+
+  const details = document.createElement("div");
+  details.style.marginTop = "10px";
+  details.style.fontSize = "13px";
+  details.textContent = results
+    .filter(r => r.count < people.length)
+    .map(r => `${r.day}일: ${r.count}명 가능`)
+    .join(" · ") || "아직 표시된 불가능한 날짜가 없어요.";
+  box.append(details);
+}
+
+function render() {
+  renderPeople();
+  renderCalendar();
+  renderSummary();
+}
+
+$("peopleForm").onsubmit = e => {
+  e.preventDefault();
+  const name = $("newName").value.trim();
+  if (!name) return;
+  if (people.some(p => p.name === name)) {
+    alert("이미 등록된 이름이에요.");
+    return;
+  }
+  const id = Math.max(0, ...people.map(p => p.id)) + 1;
+  people.push({ id, name, color: colors[people.length % colors.length] });
+  activeId = id;
+  $("newName").value = "";
+  render();
+  save();
+};
+
+$("prev").onclick = () => {
+  current = new Date(current.getFullYear(), current.getMonth() - 1, 1);
+  render();
+};
+$("next").onclick = () => {
+  current = new Date(current.getFullYear(), current.getMonth() + 1, 1);
+  render();
+};
+
+render();
+
+try {
+  firebase.initializeApp(firebaseConfig);
+  const db = firebase.firestore();
+  calendarRef = db.collection("calendars").doc("shared");
+
+  firebase.auth().signInAnonymously()
+    .then(() => {
+      isSyncReady = true;
+      setStatus("실시간 동기화 연결됨");
+      calendarRef.onSnapshot(snapshot => {
+        if (snapshot.exists) {
+          const data = snapshot.data() || {};
+          people = Array.isArray(data.people) ? data.people : [];
+          unavailable = (data.unavailable && typeof data.unavailable === "object")
+            ? data.unavailable
+            : {};
+          if (!people.some(p => p.id === activeId)) {
+            activeId = people.length ? people[0].id : null;
+          }
+          render();
+        }
+      }, error => {
+        console.error("실시간 불러오기 오류:", error);
+        setStatus("불러오기 오류: " + error.code);
+      });
+    })
+    .catch(error => {
+      console.error("익명 로그인 오류:", error);
+      setStatus("로그인 오류: " + error.code + " (" + error.message + ")");
+    });
+} catch (error) {
+  console.error("Firebase 초기화 오류:", error);
+  setStatus("초기화 오류: " + error.message);
+}
+</script>
+</body>
+</html>
