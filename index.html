@@ -29,11 +29,23 @@ input { border: 1px solid #ddd; min-width: 0; }
 button { cursor: pointer; border: 0; }
 .add { background: #292e50; color: white; }
 .people { display: flex; flex-wrap: wrap; gap: 8px; }
-.person {
-  padding: 9px 13px; border: 1px solid #ddd;
-  background: white; border-radius: 20px;
+.person-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 8px 6px 13px; border: 1px solid #ddd;
+  border-radius: 20px;
 }
-.person.active { outline: 2px solid #555; font-weight: bold; }
+.person-chip.active { outline: 2px solid #555; font-weight: bold; }
+.person-select {
+  background: transparent; padding: 3px 2px; border-radius: 12px;
+  color: #25283b; font: inherit;
+}
+.person-del {
+  width: 22px; height: 22px; padding: 0;
+  border-radius: 50%; background: rgba(0, 0, 0, 0.12);
+  color: #25283b; font-size: 13px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.person-del:hover { background: rgba(0, 0, 0, 0.24); }
 #peopleForm { display: flex; gap: 8px; }
 #peopleForm input { flex: 1; }
 .calendar-head {
@@ -124,9 +136,9 @@ const colors = [
   "#f2b99a", "#c4c5f5"
 ];
 
-let people = [{ id: 1, name: "나", color: colors[0] }];
+let people = [];
 let unavailable = {};
-let activeId = 1;
+let activeId = null;
 let now = new Date();
 let current = new Date(now.getFullYear(), now.getMonth(), 1);
 let calendarRef = null;
@@ -158,212 +170,16 @@ function save() {
   });
 }
 
-function renderPeople() {
-  $("people").replaceChildren();
-  $("legend").replaceChildren();
-
-  people.forEach(p => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "person" + (p.id === activeId ? " active" : "");
-    btn.style.background = p.color;
-    btn.textContent = p.name + (p.id === activeId ? " ✓" : "");
-    btn.onclick = () => {
-      activeId = p.id;
-      render();
-    };
-    $("people").append(btn);
-
-    const label = document.createElement("span");
-    const dot = document.createElement("i");
-    dot.className = "dot";
-    dot.style.background = p.color;
-    label.append(dot, document.createTextNode(p.name));
-    $("legend").append(label);
-  });
-}
-
-function renderCalendar() {
-  const y = current.getFullYear();
-  const m = current.getMonth();
-  $("month").textContent = `${y}년 ${m + 1}월`;
-  const cal = $("calendar");
-  cal.replaceChildren();
-
-  ["일", "월", "화", "수", "목", "금", "토"].forEach(day => {
-    const el = document.createElement("div");
-    el.className = "weekday";
-    el.textContent = day;
-    cal.append(el);
-  });
-
-  const first = new Date(y, m, 1).getDay();
-  const last = new Date(y, m + 1, 0).getDate();
-
-  for (let i = 0; i < first; i++) {
-    const empty = document.createElement("div");
-    empty.className = "day empty";
-    cal.append(empty);
-  }
-
-  for (let d = 1; d <= last; d++) {
-    const dateKey = key(y, m, d);
-    const blocked = unavailable[dateKey] || [];
-    const cell = document.createElement("div");
-    cell.className = "day";
-
-    const number = document.createElement("div");
-    number.className = "number";
-    number.textContent = d;
-    cell.append(number);
-
-    const names = document.createElement("div");
-    names.className = "names";
-
-    blocked.forEach(id => {
-      const person = people.find(p => p.id === id);
-      if (person) {
-        const tag = document.createElement("div");
-        tag.textContent = person.name;
-        tag.style.color = "#333";
-        tag.style.background = person.color;
-        tag.style.borderRadius = "4px";
-        tag.style.marginTop = "2px";
-        names.append(tag);
-      }
-    });
-    cell.append(names);
-
-    const count = document.createElement("div");
-    count.className = "count";
-    count.textContent = `${Math.max(0, people.length - blocked.length)}명 가능`;
-    cell.append(count);
-
-    cell.onclick = () => {
-      const list = unavailable[dateKey] || [];
-      if (list.includes(activeId)) {
-        unavailable[dateKey] = list.filter(id => id !== activeId);
-      } else {
-        unavailable[dateKey] = [...list, activeId];
-      }
-      if (!unavailable[dateKey].length) {
-        delete unavailable[dateKey];
-      }
-      renderCalendar();
-      renderSummary();
-      save();
-    };
-    cal.append(cell);
-  }
-}
-
-function renderSummary() {
-  const y = current.getFullYear();
-  const m = current.getMonth();
-  const last = new Date(y, m + 1, 0).getDate();
-  const results = [];
-
-  for (let d = 1; d <= last; d++) {
-    const blocked = unavailable[key(y, m, d)] || [];
-    results.push({ day: d, count: Math.max(0, people.length - blocked.length) });
-  }
-
-  const max = results.length ? Math.max(...results.map(r => r.count)) : 0;
-  const best = results.filter(r => r.count === max && max > 0);
-
-  const box = $("summary");
-  box.replaceChildren();
-
-  const p = document.createElement("div");
-  p.textContent = max > 0
-    ? `가장 많은 사람이 가능한 날짜: ${best.map(r => r.day + "일").join(", ")}`
-    : "참여자를 추가하거나 일정을 표시해 주세요.";
-  box.append(p);
-
-  const strong = document.createElement("strong");
-  strong.textContent = max > 0 ? `${max}명 참석 가능` : "";
-  box.append(strong);
-
-  const details = document.createElement("div");
-  details.style.marginTop = "10px";
-  details.style.fontSize = "13px";
-  details.textContent = results
-    .filter(r => r.count < people.length)
-    .map(r => `${r.day}일: ${r.count}명 가능`)
-    .join(" · ") || "아직 표시된 불가능한 날짜가 없어요.";
-  box.append(details);
-}
-
-function render() {
-  renderPeople();
-  renderCalendar();
-  renderSummary();
-}
-
-$("peopleForm").onsubmit = e => {
-  e.preventDefault();
-  const name = $("newName").value.trim();
-  if (!name) return;
-  if (people.some(p => p.name === name)) {
-    alert("이미 등록된 이름이에요.");
+function removePerson(targetId) {
+  const target = people.find(p => p.id === targetId);
+  if (!target) return;
+  if (!confirm(`'${target.name}' 참여자를 삭제할까요? 체크한 일정도 함께 지워집니다.`)) {
     return;
   }
-  const id = Math.max(0, ...people.map(p => p.id)) + 1;
-  people.push({ id, name, color: colors[people.length % colors.length] });
-  activeId = id;
-  $("newName").value = "";
-  render();
-  save();
-};
 
-$("prev").onclick = () => {
-  current = new Date(current.getFullYear(), current.getMonth() - 1, 1);
-  render();
-};
-$("next").onclick = () => {
-  current = new Date(current.getFullYear(), current.getMonth() + 1, 1);
-  render();
-};
+  people = people.filter(p => p.id !== targetId);
 
-render();
-
-try {
-  firebase.initializeApp(firebaseConfig);
-  const db = firebase.firestore();
-  calendarRef = db.collection("calendars").doc("shared");
-
-  firebase.auth().signInAnonymously()
-    .then(() => {
-      isSyncReady = true;
-      setStatus("실시간 동기화 연결됨");
-      calendarRef.onSnapshot(snapshot => {
-        if (isSaving) return;
-        if (snapshot.exists) {
-          const data = snapshot.data() || {};
-          if (Array.isArray(data.people) && data.people.length) {
-            people = data.people;
-          }
-          if (data.unavailable && typeof data.unavailable === "object") {
-            unavailable = data.unavailable;
-          }
-          if (!people.some(p => p.id === activeId)) {
-            activeId = people[0].id;
-          }
-          render();
-        }
-      }, error => {
-        console.error("실시간 불러오기 오류:", error);
-        setStatus("불러오기 오류: " + error.code);
-      });
-    })
-    .catch(error => {
-      console.error("익명 로그인 오류:", error);
-      setStatus("로그인 오류: " + error.code + " (" + error.message + ")");
-    });
-} catch (error) {
-  console.error("Firebase 초기화 오류:", error);
-  setStatus("초기화 오류: " + error.message);
-}
-</script>
-</body>
-</html>
+  const nextUnavailable = {};
+  Object.keys(unavailable).forEach(dateKey => {
+    const filtered = (unavailable[dateKey] || []).filter(id => id !== targetId);
+    if (filtered.length)
