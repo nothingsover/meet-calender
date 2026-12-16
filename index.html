@@ -18,7 +18,8 @@ body {
   box-shadow: 0 4px 20px #0000000a;
 }
 h1 { font-size: 25px; margin: 0 0 8px; }
-.sub { color: #888; font-size: 14px; margin-bottom: 25px; }
+.sub { color: #888; font-size: 14px; margin-bottom: 12px; }
+.status { font-size: 12px; color: #555; background: #f3f4f9; padding: 8px 12px; border-radius: 8px; margin-bottom: 20px; }
 .section { margin-top: 25px; }
 .section h2 { font-size: 17px; margin-bottom: 12px; }
 input, button {
@@ -74,6 +75,7 @@ button { cursor: pointer; border: 0; }
 <div class="container">
   <h1>📅 우리 모임 일정 잡기</h1>
   <div class="sub">모두의 일정을 한눈에 확인해 보세요.</div>
+  <div class="status" id="status">연결 상태 확인 중...</div>
 
   <div class="section">
     <h2>① 참여자</h2>
@@ -129,18 +131,30 @@ let now = new Date();
 let current = new Date(now.getFullYear(), now.getMonth(), 1);
 let calendarRef = null;
 let isSyncReady = false;
+let isSaving = false;
 
 const $ = id => document.getElementById(id);
+const setStatus = msg => { $("status").textContent = msg; };
 const key = (y, m, d) =>
   `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 
 function save() {
-  if (!isSyncReady || !calendarRef) return;
+  if (!isSyncReady || !calendarRef) {
+    setStatus("오프라인/미연결 상태: 현재 브라우저 화면에서만 동작 중");
+    return;
+  }
+  isSaving = true;
+  setStatus("저장 중...");
   calendarRef.set({
     people: people,
     unavailable: unavailable
-  }, { merge: true }).catch(error => {
+  }).then(() => {
+    isSaving = false;
+    setStatus("실시간 동기화 연결됨 (저장 완료)");
+  }).catch(error => {
+    isSaving = false;
     console.error("저장 실패:", error);
+    setStatus("저장 실패: " + error.code + " (" + error.message + ")");
   });
 }
 
@@ -235,9 +249,9 @@ function renderCalendar() {
       if (!unavailable[dateKey].length) {
         delete unavailable[dateKey];
       }
-      save();
       renderCalendar();
       renderSummary();
+      save();
     };
     cal.append(cell);
   }
@@ -266,4 +280,90 @@ function renderSummary() {
     : "참여자를 추가하거나 일정을 표시해 주세요.";
   box.append(p);
 
-  const strong = document.
+  const strong = document.createElement("strong");
+  strong.textContent = max > 0 ? `${max}명 참석 가능` : "";
+  box.append(strong);
+
+  const details = document.createElement("div");
+  details.style.marginTop = "10px";
+  details.style.fontSize = "13px";
+  details.textContent = results
+    .filter(r => r.count < people.length)
+    .map(r => `${r.day}일: ${r.count}명 가능`)
+    .join(" · ") || "아직 표시된 불가능한 날짜가 없어요.";
+  box.append(details);
+}
+
+function render() {
+  renderPeople();
+  renderCalendar();
+  renderSummary();
+}
+
+$("peopleForm").onsubmit = e => {
+  e.preventDefault();
+  const name = $("newName").value.trim();
+  if (!name) return;
+  if (people.some(p => p.name === name)) {
+    alert("이미 등록된 이름이에요.");
+    return;
+  }
+  const id = Math.max(0, ...people.map(p => p.id)) + 1;
+  people.push({ id, name, color: colors[people.length % colors.length] });
+  activeId = id;
+  $("newName").value = "";
+  render();
+  save();
+};
+
+$("prev").onclick = () => {
+  current = new Date(current.getFullYear(), current.getMonth() - 1, 1);
+  render();
+};
+$("next").onclick = () => {
+  current = new Date(current.getFullYear(), current.getMonth() + 1, 1);
+  render();
+};
+
+render();
+
+try {
+  firebase.initializeApp(firebaseConfig);
+  const db = firebase.firestore();
+  calendarRef = db.collection("calendars").doc("shared");
+
+  firebase.auth().signInAnonymously()
+    .then(() => {
+      isSyncReady = true;
+      setStatus("실시간 동기화 연결됨");
+      calendarRef.onSnapshot(snapshot => {
+        if (isSaving) return;
+        if (snapshot.exists) {
+          const data = snapshot.data() || {};
+          if (Array.isArray(data.people) && data.people.length) {
+            people = data.people;
+          }
+          if (data.unavailable && typeof data.unavailable === "object") {
+            unavailable = data.unavailable;
+          }
+          if (!people.some(p => p.id === activeId)) {
+            activeId = people[0].id;
+          }
+          render();
+        }
+      }, error => {
+        console.error("실시간 불러오기 오류:", error);
+        setStatus("불러오기 오류: " + error.code);
+      });
+    })
+    .catch(error => {
+      console.error("익명 로그인 오류:", error);
+      setStatus("로그인 오류: " + error.code + " (" + error.message + ")");
+    });
+} catch (error) {
+  console.error("Firebase 초기화 오류:", error);
+  setStatus("초기화 오류: " + error.message);
+}
+</script>
+</body>
+</html>
