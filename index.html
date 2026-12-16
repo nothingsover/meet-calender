@@ -102,9 +102,21 @@ button { cursor: pointer; border: 0; }
     <div class="summary" id="summary"></div>
   </div>
 </div>
-
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script>
-const colors = [
+const firebaseConfig = {
+  apiKey: "AIzaSyBKqbyKsMlGK5KWZN7TcBmhdaqZ4IisMUM",
+  authDomain: "meet-calender-dfcc5.firebaseapp.com",
+  projectId: "meet-calender-dfcc5",
+  storageBucket: "meet-calender-dfcc5.firebasestorage.app",
+  messagingSenderId: "813312063413",
+  appId: "1:813312063413:web:e17baa9fa2145170cb4bfc"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.firestore();
+  const colors = [
   "#f7b8bd", "#a9c9f5", "#a9dfc0",
   "#e7c2f3", "#f4d18b", "#a9dfe2",
   "#f2b99a", "#c4c5f5"
@@ -120,20 +132,39 @@ const $ = id => document.getElementById(id);
 const key = (y,m,d) =>
   `${y}-${String(m+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
 
+const calendarRef = db.collection("calendars").doc("shared");
+
 function save() {
-  localStorage.setItem("meetPeople", JSON.stringify(people));
-  localStorage.setItem("meetUnavailable", JSON.stringify(unavailable));
-  localStorage.setItem("meetActive", activeId);
+  calendarRef.set({
+    people: people,
+    unavailable: unavailable
+  }, { merge: true }).catch(error => {
+    console.error("저장 실패:", error);
+    alert("저장에 실패했어. 인터넷 연결을 확인해 줘.");
+  });
 }
 
 function load() {
-  try {
-    people = JSON.parse(localStorage.getItem("meetPeople")) || people;
-    unavailable = JSON.parse(localStorage.getItem("meetUnavailable")) || {};
-    activeId = Number(localStorage.getItem("meetActive")) || 1;
-  } catch(e) {}
-  if (!people.length) people = [{id:1,name:"나",color:colors[0]}];
-  if (!people.some(p => p.id === activeId)) activeId = people[0].id;
+  calendarRef.onSnapshot(snapshot => {
+    if (snapshot.exists) {
+      const data = snapshot.data();
+      people = data.people || people;
+      unavailable = data.unavailable || {};
+    }
+
+    if (!people.length) {
+      people = [{id: 1, name: "나", color: colors[0]}];
+    }
+
+    if (!people.some(p => p.id === activeId)) {
+      activeId = people[0].id;
+    }
+
+    render();
+  }, error => {
+    console.error("불러오기 실패:", error);
+    alert("달력을 불러오지 못했어.");
+  });
 }
 
 function renderPeople() {
@@ -299,8 +330,14 @@ $("next").onclick = () => {
   render();
 };
 
-load();
-render();
+firebase.auth().signInAnonymously()
+  .then(() => {
+    load();
+  })
+  .catch(error => {
+    console.error("로그인 실패:", error);
+    alert("로그인에 실패했어. Firebase 인증 설정을 확인해 줘.");
+  });
 </script>
 </body>
 </html>
