@@ -152,4 +152,429 @@ button { cursor: pointer; border: 0; }
 
   <div class="section">
     <h2>③ 날짜별 참석 가능 인원</h2>
-    <div class
+    <div class="summary" id="summary"></div>
+  </div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyBKqbyKsMlGK5KWZN7TcBmhdaqZ4IisMUM",
+  authDomain: "meet-calender-dfcc5.firebaseapp.com",
+  projectId: "meet-calender-dfcc5",
+  storageBucket: "meet-calender-dfcc5.firebasestorage.app",
+  messagingSenderId: "813312063413",
+  appId: "1:813312063413:web:e17baa9fa2145170cb4bfc"
+};
+
+const colors = [
+  "#f7b8bd", "#a9c9f5", "#a9dfc0",
+  "#e7c2f3", "#f4d18b", "#a9dfe2",
+  "#f2b99a", "#c4c5f5"
+];
+
+const $ = id => document.getElementById(id);
+const setStatus = msg => { $("status").textContent = msg; };
+const key = (y, m, d) =>
+  `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+
+function getInitialRoom() {
+  const raw = (new URLSearchParams(window.location.search).get("room") || "").trim();
+  return raw || "우리모임";
+}
+
+function sanitizeRoomId(name) {
+  const forbidden = [".", "#", "$", "[", "]"];
+  const cleaned = name.trim().split("/").join("_").split("").map(ch => forbidden.includes(ch) ? "_" : ch).join("");
+  return cleaned || "우리모임";
+}
+
+let roomName = getInitialRoom();
+let roomId = sanitizeRoomId(roomName);
+let people = [];
+let unavailable = {};
+let activeId = null;
+const today = new Date();
+const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+let current = new Date(today.getFullYear(), today.getMonth(), 1);
+let db = null;
+let calendarRef = null;
+let unsubscribeSnapshot = null;
+let isSyncReady = false;
+let saveQueue = Promise.resolve();
+
+function getShareUrl(name) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("room", name);
+  return url.toString();
+}
+
+function updateRoomUrl(name) {
+  try {
+    window.history.replaceState({}, "", getShareUrl(name));
+  } catch (e) {}
+}
+
+function renderRoomLabel() {
+  $("currentRoomName").textContent = roomName;
+  if (!$("roomInput").value) {
+    $("roomInput").placeholder = `현재 방: ${roomName}`;
+  }
+}
+
+$("copyRoomUrl").onclick = async () => {
+  const shareUrl = getShareUrl(roomName);
+  const btn = $("copyRoomUrl");
+  try {
+    await navigator.clipboard.writeText(shareUrl);
+    btn.textContent = "복사 완료!";
+    setTimeout(() => { btn.textContent = "링크 복사"; }, 1500);
+  } catch (err) {
+    prompt("아래 주소를 복사해서 친구들에게 공유해 주세요:", shareUrl);
+  }
+};
+
+function save() {
+  if (!isSyncReady || !calendarRef) {
+    setStatus("미연결 상태: 현재 화면에만 반영됨");
+    return;
+  }
+  const targetRef = calendarRef;
+  const payload = {
+    roomName,
+    people: JSON.parse(JSON.stringify(people)),
+    unavailable: JSON.parse(JSON.stringify(unavailable))
+  };
+  setStatus(`[${roomName}] 저장 중...`);
+  saveQueue = saveQueue
+    .then(() => targetRef.set(payload))
+    .then(() => setStatus(`[${roomName}] 실시간 동기화 연결됨 (저장 완료)`))
+    .catch(err => {
+      console.error("저장 실패:", err);
+      setStatus("저장 실패: " + err.code + " (" + err.message + ")");
+    });
+}
+
+function subscribeRoom(nextRoomName) {
+  roomName = nextRoomName.trim() || "우리모임";
+  roomId = sanitizeRoomId(roomName);
+  updateRoomUrl(roomName);
+  renderRoomLabel();
+
+  if (unsubscribeSnapshot) {
+    unsubscribeSnapshot();
+    unsubscribeSnapshot = null;
+  }
+
+  people = [];
+  unavailable = {};
+  activeId = null;
+  render();
+
+  if (!db || !isSyncReady) return;
+
+  calendarRef = db.collection("calendars").doc(roomId);
+  setStatus(`[${roomName}] 방 불러오는 중...`);
+
+  unsubscribeSnapshot = calendarRef.onSnapshot(snap => {
+    if (snap.exists) {
+      const data = snap.data() || {};
+      people = Array.isArray(data.people) ? data.people : [];
+      unavailable = (data.unavailable && typeof data.unavailable === "object") ? data.unavailable : {};
+    } else {
+      people = [];
+      unavailable = {};
+    }
+    if (!people.some(p => p.id === activeId)) {
+      activeId = people.length ? people[0].id : null;
+    }
+    render();
+    setStatus(`[${roomName}] 실시간 동기화 연결됨`);
+  }, err => {
+    console.error("불러오기 오류:", err);
+    setStatus("불러오기 오류: " + err.code);
+  });
+}
+
+function removePerson(targetId) {
+  const target = people.find(p => p.id === targetId);
+  if (!target) return;
+  if (!confirm(`'${target.name}' 참여자를 삭제할까요? 체크한 일정도 함께 지워집니다.`)) return;
+
+  people = people.filter(p => p.id !== targetId);
+  const nextUnavailable = {};
+  Object.keys(unavailable).forEach(dateKey => {
+    const filtered = (unavailable[dateKey] || []).filter(id => id !== targetId);
+    if (filtered.length) nextUnavailable[dateKey] = filtered;
+  });
+  unavailable = nextUnavailable;
+
+  if (activeId === targetId) {
+    activeId = people.length ? people[0].id : null;
+  }
+  render();
+  save();
+}
+
+function renderPeople() {
+  $("people").replaceChildren();
+  $("legend").replaceChildren();
+
+  if (!people.length) {
+    const emptyMsg = document.createElement("span");
+    emptyMsg.style.color = "#888";
+    emptyMsg.style.fontSize = "13px";
+    emptyMsg.textContent = "아직 등록된 참여자가 없어요. 아래에서 이름을 추가해 주세요.";
+    $("people").append(emptyMsg);
+    return;
+  }
+
+  people.forEach(p => {
+    const chip = document.createElement("div");
+    chip.className = "person-chip" + (p.id === activeId ? " active" : "");
+    chip.style.background = p.color;
+
+    const selectBtn = document.createElement("button");
+    selectBtn.type = "button";
+    selectBtn.className = "person-select";
+    selectBtn.textContent = p.name + (p.id === activeId ? " ✓" : "");
+    selectBtn.onclick = () => {
+      activeId = p.id;
+      render();
+    };
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "person-del";
+    delBtn.title = `${p.name} 삭제`;
+    delBtn.setAttribute("aria-label", `${p.name} 삭제`);
+    delBtn.textContent = "×";
+    delBtn.onclick = e => {
+      e.stopPropagation();
+      removePerson(p.id);
+    };
+
+    chip.append(selectBtn, delBtn);
+    $("people").append(chip);
+
+    const label = document.createElement("span");
+    const dot = document.createElement("i");
+    dot.className = "dot";
+    dot.style.background = p.color;
+    label.append(dot, document.createTextNode(p.name));
+    $("legend").append(label);
+  });
+}
+
+function renderCalendar() {
+  const y = current.getFullYear();
+  const m = current.getMonth();
+  $("month").textContent = `${y}년 ${m + 1}월`;
+  const cal = $("calendar");
+  cal.replaceChildren();
+
+  ["일", "월", "화", "수", "목", "금", "토"].forEach(day => {
+    const el = document.createElement("div");
+    el.className = "weekday";
+    el.textContent = day;
+    cal.append(el);
+  });
+
+  const first = new Date(y, m, 1).getDay();
+  const last = new Date(y, m + 1, 0).getDate();
+
+  for (let i = 0; i < first; i++) {
+    const empty = document.createElement("div");
+    empty.className = "day empty";
+    cal.append(empty);
+  }
+
+  for (let d = 1; d <= last; d++) {
+    const dateKey = key(y, m, d);
+    const blocked = unavailable[dateKey] || [];
+    const isPast = new Date(y, m, d).getTime() < todayStart;
+
+    const cell = document.createElement("div");
+    cell.className = "day" + (isPast ? " past" : "");
+
+    const number = document.createElement("div");
+    number.className = "number";
+    number.textContent = d;
+    cell.append(number);
+
+    const names = document.createElement("div");
+    names.className = "names";
+    blocked.forEach(id => {
+      const person = people.find(p => p.id === id);
+      if (person) {
+        const tag = document.createElement("div");
+        tag.textContent = person.name;
+        tag.style.color = "#333";
+        tag.style.background = person.color;
+        tag.style.borderRadius = "4px";
+        tag.style.marginTop = "2px";
+        names.append(tag);
+      }
+    });
+    cell.append(names);
+
+    const availableCount = people.filter(p => !blocked.includes(p.id)).length;
+    const count = document.createElement("div");
+    count.className = "count";
+    count.textContent = `${availableCount}명 가능`;
+    cell.append(count);
+
+    if (!isPast) {
+      cell.onclick = () => {
+        if (!activeId || !people.some(p => p.id === activeId)) {
+          alert("먼저 참여자를 추가하거나 선택해 주세요.");
+          return;
+        }
+        const list = unavailable[dateKey] || [];
+        unavailable[dateKey] = list.includes(activeId)
+          ? list.filter(id => id !== activeId)
+          : [...list, activeId];
+        if (!unavailable[dateKey].length) delete unavailable[dateKey];
+        renderCalendar();
+        renderSummary();
+        save();
+      };
+    }
+    cal.append(cell);
+  }
+}
+
+function renderSummary() {
+  const y = current.getFullYear();
+  const m = current.getMonth();
+  const last = new Date(y, m + 1, 0).getDate();
+  const box = $("summary");
+  box.replaceChildren();
+
+  const allSection = document.createElement("div");
+  allSection.className = "summary-all";
+
+  if (!people.length) {
+    allSection.textContent = "참여자를 추가하면 참석 가능 인원과 날짜를 확인할 수 있어요.";
+    box.append(allSection);
+    return;
+  }
+
+  const allAvailableDays = [];
+  const dayRows = [];
+
+  for (let d = 1; d <= last; d++) {
+    if (new Date(y, m, d).getTime() < todayStart) continue;
+    const blocked = unavailable[key(y, m, d)] || [];
+    const availablePeople = people.filter(p => !blocked.includes(p.id));
+    if (availablePeople.length === people.length) {
+      allAvailableDays.push(`${d}일`);
+    }
+    dayRows.push({
+      day: d,
+      availableNames: availablePeople.map(p => p.name),
+      count: availablePeople.length
+    });
+  }
+
+  if (!dayRows.length) {
+    allSection.textContent = "이 달에는 오늘 이후 날짜가 없어요. 다음 달로 넘겨 확인해 보세요.";
+    box.append(allSection);
+    return;
+  }
+
+  const titleEl = document.createElement("strong");
+  titleEl.textContent = "모든 사람이 참석 가능한 날짜: ";
+  const daysText = document.createElement("span");
+  daysText.textContent = allAvailableDays.length
+    ? allAvailableDays.join(", ")
+    : "남은 날짜 중 전원 참석 가능한 날짜가 없어요.";
+  allSection.append(titleEl, daysText);
+  box.append(allSection);
+
+  const listEl = document.createElement("div");
+  listEl.className = "day-list";
+
+  dayRows.forEach(item => {
+    const row = document.createElement("div");
+    row.className = "day-item";
+
+    const dayBold = document.createElement("strong");
+    dayBold.textContent = `${m + 1}월 ${item.day}일 (${item.count}/${people.length}명): `;
+
+    const namesSpan = document.createElement("span");
+    namesSpan.textContent = item.availableNames.length
+      ? item.availableNames.join(", ")
+      : "참석 가능 인원 없음";
+
+    row.append(dayBold, namesSpan);
+    listEl.append(row);
+  });
+
+  box.append(listEl);
+}
+
+function render() {
+  renderRoomLabel();
+  renderPeople();
+  renderCalendar();
+  renderSummary();
+}
+
+$("roomForm").onsubmit = e => {
+  e.preventDefault();
+  const nextName = $("roomInput").value.trim();
+  if (!nextName) return;
+  $("roomInput").value = "";
+  subscribeRoom(nextName);
+};
+
+$("peopleForm").onsubmit = e => {
+  e.preventDefault();
+  const name = $("newName").value.trim();
+  if (!name) return;
+  if (people.some(p => p.name === name)) {
+    alert("이미 등록된 이름이에요.");
+    return;
+  }
+  const id = Math.max(0, ...people.map(p => p.id)) + 1;
+  people.push({ id, name, color: colors[people.length % colors.length] });
+  activeId = id;
+  $("newName").value = "";
+  render();
+  save();
+};
+
+$("prev").onclick = () => {
+  current = new Date(current.getFullYear(), current.getMonth() - 1, 1);
+  render();
+};
+$("next").onclick = () => {
+  current = new Date(current.getFullYear(), current.getMonth() + 1, 1);
+  render();
+};
+
+render();
+
+try {
+  firebase.initializeApp(firebaseConfig);
+  db = firebase.firestore();
+
+  firebase.auth().signInAnonymously()
+    .then(() => {
+      isSyncReady = true;
+      subscribeRoom(roomName);
+    })
+    .catch(err => {
+      console.error("익명 로그인 오류:", err);
+      setStatus("로그인 오류: " + err.code + " (" + err.message + ")");
+    });
+} catch (err) {
+  console.error("Firebase 초기화 오류:", err);
+  setStatus("초기화 오류: " + err.message);
+}
+</script>
+</body>
+</html>
