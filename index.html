@@ -19,7 +19,15 @@ body {
 }
 h1 { font-size: 25px; margin: 0 0 8px; }
 .sub { color: #888; font-size: 14px; margin-bottom: 12px; }
-.status { font-size: 12px; color: #555; background: #f3f4f9; padding: 8px 12px; border-radius: 8px; margin-bottom: 20px; }
+.status { font-size: 12px; color: #555; background: #f3f4f9; padding: 8px 12px; border-radius: 8px; margin-bottom: 14px; }
+.room-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  background: #eef1fa; padding: 12px 14px; border-radius: 12px; margin-bottom: 20px;
+}
+.room-label { font-size: 13px; font-weight: bold; color: #292e50; }
+.room-current { font-size: 13px; color: #3446a0; font-weight: bold; margin-right: auto; }
+#roomForm { display: flex; gap: 8px; flex: 1; min-width: 220px; }
+#roomForm input { flex: 1; background: white; }
 .section { margin-top: 25px; }
 .section h2 { font-size: 17px; margin-bottom: 12px; }
 input, button {
@@ -73,8 +81,12 @@ button { cursor: pointer; border: 0; }
 .legend span { font-size: 12px; display: flex; align-items: center; gap: 5px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
 .note { color: #888; font-size: 12px; margin-top: 10px; }
-.summary { background: #f4f5fb; padding: 15px; border-radius: 12px; line-height: 1.8; }
-.summary strong { color: #3446a0; }
+.summary { background: #f4f5fb; padding: 15px; border-radius: 12px; line-height: 1.7; }
+.summary-all { margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #dde2f4; }
+.summary-all strong { color: #2952a3; }
+.day-list { display: grid; gap: 6px; font-size: 13px; }
+.day-item { background: white; padding: 8px 11px; border-radius: 8px; }
+.day-item strong { color: #292e50; }
 @media(max-width: 480px) {
   body { padding: 10px; }
   .container { padding: 16px 10px; }
@@ -88,6 +100,15 @@ button { cursor: pointer; border: 0; }
   <h1>📅 우리 모임 일정 잡기</h1>
   <div class="sub">모두의 일정을 한눈에 확인해 보세요.</div>
   <div class="status" id="status">연결 상태 확인 중...</div>
+
+  <div class="room-bar">
+    <span class="room-label">현재 방:</span>
+    <span class="room-current" id="currentRoomName"></span>
+    <form id="roomForm">
+      <input id="roomInput" placeholder="모임 방 이름 입력 (예: 동기모임, 등산)" maxlength="24" required>
+      <button class="add" type="submit">방 이동</button>
+    </form>
+  </div>
 
   <div class="section">
     <h2>① 참여자</h2>
@@ -136,12 +157,27 @@ const colors = [
   "#f2b99a", "#c4c5f5"
 ];
 
+function getInitialRoom() {
+  const params = new URLSearchParams(window.location.search);
+  const raw = (params.get("room") || "").trim();
+  return raw || "우리모임";
+}
+
+function sanitizeRoomId(roomName) {
+  const cleaned = roomName.trim().replace(/[\/.#$\[\]]/g, "_");
+  return cleaned || "우리모임";
+}
+
+let roomName = getInitialRoom();
+let roomId = sanitizeRoomId(roomName);
 let people = [];
 let unavailable = {};
 let activeId = null;
 let now = new Date();
 let current = new Date(now.getFullYear(), now.getMonth(), 1);
+let db = null;
 let calendarRef = null;
+let unsubscribeSnapshot = null;
 let isSyncReady = false;
 let saveQueue = Promise.resolve();
 
@@ -150,25 +186,85 @@ const setStatus = msg => { $("status").textContent = msg; };
 const key = (y, m, d) =>
   `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 
+function updateRoomUrl(name) {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set("room", name);
+    window.history.replaceState({}, "", url.toString());
+  } catch (e) {}
+}
+
+function renderRoomLabel() {
+  $("currentRoomName").textContent = roomName;
+  if (!$("roomInput").value) {
+    $("roomInput").placeholder = `현재 방: ${roomName}`;
+  }
+}
+
 function save() {
   if (!isSyncReady || !calendarRef) {
     setStatus("미연결 상태: 현재 화면에만 반영됨");
     return;
   }
+  const targetRef = calendarRef;
   const snapshotPeople = JSON.parse(JSON.stringify(people));
   const snapshotUnavailable = JSON.parse(JSON.stringify(unavailable));
 
-  setStatus("저장 중...");
+  setStatus(`[${roomName}] 저장 중...`);
   saveQueue = saveQueue.then(() =>
-    calendarRef.set({
+    targetRef.set({
+      roomName: roomName,
       people: snapshotPeople,
       unavailable: snapshotUnavailable
     })
   ).then(() => {
-    setStatus("실시간 동기화 연결됨 (저장 완료)");
+    setStatus(`[${roomName}] 실시간 동기화 연결됨 (저장 완료)`);
   }).catch(error => {
     console.error("저장 실패:", error);
     setStatus("저장 실패: " + error.code + " (" + error.message + ")");
+  });
+}
+
+function subscribeRoom(nextRoomName) {
+  roomName = nextRoomName.trim() || "우리모임";
+  roomId = sanitizeRoomId(roomName);
+  updateRoomUrl(roomName);
+  renderRoomLabel();
+
+  if (unsubscribeSnapshot) {
+    unsubscribeSnapshot();
+    unsubscribeSnapshot = null;
+  }
+
+  people = [];
+  unavailable = {};
+  activeId = null;
+  render();
+
+  if (!db || !isSyncReady) return;
+
+  calendarRef = db.collection("calendars").doc(roomId);
+  setStatus(`[${roomName}] 방 불러오는 중...`);
+
+  unsubscribeSnapshot = calendarRef.onSnapshot(snapshot => {
+    if (snapshot.exists) {
+      const data = snapshot.data() || {};
+      people = Array.isArray(data.people) ? data.people : [];
+      unavailable = (data.unavailable && typeof data.unavailable === "object")
+        ? data.unavailable
+        : {};
+    } else {
+      people = [];
+      unavailable = {};
+    }
+    if (!people.some(p => p.id === activeId)) {
+      activeId = people.length ? people[0].id : null;
+    }
+    render();
+    setStatus(`[${roomName}] 실시간 동기화 연결됨`);
+  }, error => {
+    console.error("실시간 불러오기 오류:", error);
+    setStatus("불러오기 오류: " + error.code);
   });
 }
 
@@ -299,9 +395,10 @@ function renderCalendar() {
     });
     cell.append(names);
 
+    const availableCount = people.filter(p => !blocked.includes(p.id)).length;
     const count = document.createElement("div");
     count.className = "count";
-    count.textContent = `${Math.max(0, people.length - blocked.length)}명 가능`;
+    count.textContent = `${availableCount}명 가능`;
     cell.append(count);
 
     cell.onclick = () => {
@@ -330,44 +427,79 @@ function renderSummary() {
   const y = current.getFullYear();
   const m = current.getMonth();
   const last = new Date(y, m + 1, 0).getDate();
-  const results = [];
-
-  for (let d = 1; d <= last; d++) {
-    const blocked = unavailable[key(y, m, d)] || [];
-    results.push({ day: d, count: Math.max(0, people.length - blocked.length) });
-  }
-
-  const max = results.length ? Math.max(...results.map(r => r.count)) : 0;
-  const best = results.filter(r => r.count === max && max > 0);
-
   const box = $("summary");
   box.replaceChildren();
 
-  const p = document.createElement("div");
-  p.textContent = max > 0
-    ? `가장 많은 사람이 가능한 날짜: ${best.map(r => r.day + "일").join(", ")}`
-    : "참여자를 추가하거나 일정을 표시해 주세요.";
-  box.append(p);
+  const allSection = document.createElement("div");
+  allSection.className = "summary-all";
 
-  const strong = document.createElement("strong");
-  strong.textContent = max > 0 ? `${max}명 참석 가능` : "";
-  box.append(strong);
+  if (!people.length) {
+    allSection.textContent = "참여자를 추가하면 참석 가능 인원과 날짜를 확인할 수 있어요.";
+    box.append(allSection);
+    return;
+  }
 
-  const details = document.createElement("div");
-  details.style.marginTop = "10px";
-  details.style.fontSize = "13px";
-  details.textContent = results
-    .filter(r => r.count < people.length)
-    .map(r => `${r.day}일: ${r.count}명 가능`)
-    .join(" · ") || "아직 표시된 불가능한 날짜가 없어요.";
-  box.append(details);
+  const allAvailableDays = [];
+  const dayRows = [];
+
+  for (let d = 1; d <= last; d++) {
+    const blocked = unavailable[key(y, m, d)] || [];
+    const availablePeople = people.filter(p => !blocked.includes(p.id));
+    if (availablePeople.length === people.length) {
+      allAvailableDays.push(`${d}일`);
+    }
+    dayRows.push({
+      day: d,
+      availableNames: availablePeople.map(p => p.name),
+      count: availablePeople.length
+    });
+  }
+
+  const titleEl = document.createElement("strong");
+  titleEl.textContent = "모든 사람이 참석 가능한 날짜: ";
+  const daysText = document.createElement("span");
+  daysText.textContent = allAvailableDays.length
+    ? allAvailableDays.join(", ")
+    : "이번 달에는 전원 참석 가능한 날짜가 없어요.";
+  allSection.append(titleEl, daysText);
+  box.append(allSection);
+
+  const listEl = document.createElement("div");
+  listEl.className = "day-list";
+
+  dayRows.forEach(item => {
+    const row = document.createElement("div");
+    row.className = "day-item";
+
+    const dayBold = document.createElement("strong");
+    dayBold.textContent = `${m + 1}월 ${item.day}일 (${item.count}/${people.length}명): `;
+
+    const namesSpan = document.createElement("span");
+    namesSpan.textContent = item.availableNames.length
+      ? item.availableNames.join(", ")
+      : "참석 가능 인원 없음";
+
+    row.append(dayBold, namesSpan);
+    listEl.append(row);
+  });
+
+  box.append(listEl);
 }
 
 function render() {
+  renderRoomLabel();
   renderPeople();
   renderCalendar();
   renderSummary();
 }
+
+$("roomForm").onsubmit = e => {
+  e.preventDefault();
+  const nextName = $("roomInput").value.trim();
+  if (!nextName) return;
+  $("roomInput").value = "";
+  subscribeRoom(nextName);
+};
 
 $("peopleForm").onsubmit = e => {
   e.preventDefault();
@@ -398,29 +530,12 @@ render();
 
 try {
   firebase.initializeApp(firebaseConfig);
-  const db = firebase.firestore();
-  calendarRef = db.collection("calendars").doc("shared");
+  db = firebase.firestore();
 
   firebase.auth().signInAnonymously()
     .then(() => {
       isSyncReady = true;
-      setStatus("실시간 동기화 연결됨");
-      calendarRef.onSnapshot(snapshot => {
-        if (snapshot.exists) {
-          const data = snapshot.data() || {};
-          people = Array.isArray(data.people) ? data.people : [];
-          unavailable = (data.unavailable && typeof data.unavailable === "object")
-            ? data.unavailable
-            : {};
-          if (!people.some(p => p.id === activeId)) {
-            activeId = people.length ? people[0].id : null;
-          }
-          render();
-        }
-      }, error => {
-        console.error("실시간 불러오기 오류:", error);
-        setStatus("불러오기 오류: " + error.code);
-      });
+      subscribeRoom(roomName);
     })
     .catch(error => {
       console.error("익명 로그인 오류:", error);
