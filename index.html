@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>우리 모임 일정 잡기</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 24px 16px;
+  font-family: Arial, sans-serif;
+  background: #f6f7fb; color: #25283b;
+}
+.container {
+  max-width: 760px; margin: auto;
+  background: white; padding: 25px;
+  border-radius: 20px;
+  box-shadow: 0 4px 20px #0000000a;
+}
+h1 { font-size: 25px; margin: 0 0 8px; }
+.sub { color: #888; font-size: 14px; margin-bottom: 25px; }
+.section { margin-top: 25px; }
+.section h2 { font-size: 17px; margin-bottom: 12px; }
+input, button {
+  font: inherit; border-radius: 9px; padding: 10px;
+}
+input { border: 1px solid #ddd; min-width: 0; }
+button { cursor: pointer; border: 0; }
+.add { background: #292e50; color: white; }
+.people { display: flex; flex-wrap: wrap; gap: 8px; }
+.person {
+  padding: 9px 13px; border: 1px solid #ddd;
+  background: white; border-radius: 20px;
+}
+.person.active { outline: 2px solid #555; font-weight: bold; }
+#peopleForm { display: flex; gap: 8px; }
+#peopleForm input { flex: 1; }
+.calendar-head {
+  display: flex; align-items: center;
+  justify-content: space-between; margin-bottom: 15px;
+}
+.calendar-head button { background: #f0f1f6; font-size: 18px; }
+#month { font-size: 19px; font-weight: bold; }
+.calendar {
+  display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px;
+}
+.weekday { text-align: center; padding: 8px 0; color: #888; font-size: 13px; }
+.day {
+  min-height: 65px; border-radius: 10px;
+  background: #f5f6fa; padding: 7px 4px;
+  text-align: center; cursor: pointer;
+  border: 2px solid transparent;
+}
+.day:hover { border-color: #aaa; }
+.day.empty { background: transparent; cursor: default; }
+.day .number { font-size: 14px; }
+.day .names { font-size: 10px; margin-top: 6px; line-height: 1.4; overflow-wrap: anywhere; }
+.day .count { font-size: 10px; margin-top: 4px; color: #555; }
+.legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; }
+.legend span { font-size: 12px; display: flex; align-items: center; gap: 5px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.note { color: #888; font-size: 12px; margin-top: 10px; }
+.summary { background: #f4f5fb; padding: 15px; border-radius: 12px; line-height: 1.8; }
+.summary strong { color: #3446a0; }
+@media(max-width: 480px) {
+  body { padding: 10px; }
+  .container { padding: 16px 10px; }
+  .day { min-height: 58px; }
+  .day .names { font-size: 9px; }
+}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>📅 우리 모임 일정 잡기</h1>
+  <div class="sub">모두의 일정을 한눈에 확인해 보세요.</div>
+
+  <div class="section">
+    <h2>① 참여자</h2>
+    <div id="people" class="people"></div>
+    <form id="peopleForm" style="margin-top:12px">
+      <input id="newName" placeholder="참여자 이름 입력" maxlength="12" required>
+      <button class="add" type="submit">추가</button>
+    </form>
+    <p class="note">이름을 선택한 다음 달력에서 불가능한 날짜를 눌러주세요.</p>
+  </div>
+
+  <div class="section">
+    <h2>② 불가능한 날짜 선택</h2>
+    <div class="calendar-head">
+      <button id="prev">‹</button>
+      <span id="month"></span>
+      <button id="next">›</button>
+    </div>
+    <div class="calendar" id="calendar"></div>
+    <div class="legend" id="legend"></div>
+    <p class="note">날짜를 다시 누르면 표시가 취소됩니다.</p>
+  </div>
+
+  <div class="section">
+    <h2>③ 날짜별 참석 가능 인원</h2>
+    <div class="summary" id="summary"></div>
+  </div>
+</div>
+
+<script>
+const colors = [
+  "#f7b8bd", "#a9c9f5", "#a9dfc0",
+  "#e7c2f3", "#f4d18b", "#a9dfe2",
+  "#f2b99a", "#c4c5f5"
+];
+
+let people = [{id: 1, name: "나", color: colors[0]}];
+let unavailable = {};
+let activeId = 1;
+let current = new Date();
+current = new Date(current.getFullYear(), current.getMonth(), 1);
+
+const $ = id => document.getElementById(id);
+const key = (y,m,d) =>
+  `${y}-${String(m+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+
+function save() {
+  localStorage.setItem("meetPeople", JSON.stringify(people));
+  localStorage.setItem("meetUnavailable", JSON.stringify(unavailable));
+  localStorage.setItem("meetActive", activeId);
+}
+
+function load() {
+  try {
+    people = JSON.parse(localStorage.getItem("meetPeople")) || people;
+    unavailable = JSON.parse(localStorage.getItem("meetUnavailable")) || {};
+    activeId = Number(localStorage.getItem("meetActive")) || 1;
+  } catch(e) {}
+  if (!people.length) people = [{id:1,name:"나",color:colors[0]}];
+  if (!people.some(p => p.id === activeId)) activeId = people[0].id;
+}
+
+function renderPeople() {
+  $("people").replaceChildren();
+  $("legend").replaceChildren();
+
+  people.forEach(p => {
+    const btn = document.createElement("button");
+    btn.className = "person" + (p.id === activeId ? " active" : "");
+    btn.style.background = p.color;
+    btn.textContent = p.name + (p.id === activeId ? " ✓" : "");
+    btn.onclick = () => {
+      activeId = p.id;
+      save(); render();
+    };
+    $("people").append(btn);
+
+    const label = document.createElement("span");
+    const dot = document.createElement("i");
+    dot.className = "dot";
+    dot.style.background = p.color;
+    label.append(dot, document.createTextNode(p.name));
+    $("legend").append(label);
+  });
+}
+
+function renderCalendar() {
+  const y = current.getFullYear();
+  const m = current.getMonth();
+  $("month").textContent = `${y}년 ${m+1}월`;
+  const cal = $("calendar");
+  cal.replaceChildren();
+
+  ["일","월","화","수","목","금","토"].forEach(day => {
+    const el = document.createElement("div");
+    el.className = "weekday";
+    el.textContent = day;
+    cal.append(el);
+  });
+
+  const first = new Date(y,m,1).getDay();
+  const last = new Date(y,m+1,0).getDate();
+
+  for(let i=0; i<first; i++) {
+    const empty = document.createElement("div");
+    empty.className = "day empty";
+    cal.append(empty);
+  }
+
+  for(let d=1; d<=last; d++) {
+    const dateKey = key(y,m,d);
+    const blocked = unavailable[dateKey] || [];
+    const cell = document.createElement("div");
+    cell.className = "day";
+
+    const number = document.createElement("div");
+    number.className = "number";
+    number.textContent = d;
+    cell.append(number);
+
+    const names = document.createElement("div");
+    names.className = "names";
+
+    blocked.forEach(id => {
+      const person = people.find(p => p.id === id);
+      if(person) {
+        const tag = document.createElement("div");
+        tag.textContent = person.name;
+        tag.style.color = "#333";
+        tag.style.background = person.color;
+        tag.style.borderRadius = "4px";
+        tag.style.marginTop = "2px";
+        names.append(tag);
+      }
+    });
+    cell.append(names);
+
+    const count = document.createElement("div");
+    count.className = "count";
+    count.textContent = `${people.length-blocked.length}명 가능`;
+    cell.append(count);
+
+    cell.onclick = () => {
+      const list = unavailable[dateKey] || [];
+      if(list.includes(activeId)) {
+        unavailable[dateKey] = list.filter(id => id !== activeId);
+      } else {
+        unavailable[dateKey] = [...list, activeId];
+      }
+      if(!unavailable[dateKey].length) delete unavailable[dateKey];
+      save();
+      renderCalendar();
+      renderSummary();
+    };
+    cal.append(cell);
+  }
+}
+
+function renderSummary() {
+  const y = current.getFullYear();
+  const m = current.getMonth();
+  const last = new Date(y,m+1,0).getDate();
+  const results = [];
+
+  for(let d=1; d<=last; d++) {
+    const blocked = unavailable[key(y,m,d)] || [];
+    results.push({day:d, count:people.length-blocked.length});
+  }
+
+  const max = Math.max(...results.map(r=>r.count));
+  const best = results.filter(r=>r.count===max && max>0);
+
+  const box = $("summary");
+  box.replaceChildren();
+
+  const p = document.createElement("div");
+  p.textContent = max > 0
+    ? `가장 많은 사람이 가능한 날짜: ${best.map(r=>r.day+"일").join(", ")}`
+    : "참여자를 추가하거나 일정을 표시해 주세요.";
+  box.append(p);
+
+  const strong = document.createElement("strong");
+  strong.textContent = max > 0 ? `${max}명 참석 가능` : "";
+  box.append(strong);
+
+  const details = document.createElement("div");
+  details.style.marginTop = "10px";
+  details.style.fontSize = "13px";
+  details.textContent = results
+    .filter(r=>r.count < people.length)
+    .map(r=>`${r.day}일: ${r.count}명 가능`)
+    .join(" · ") || "아직 표시된 불가능한 날짜가 없어요.";
+  box.append(details);
+}
+
+function render() {
+  renderPeople();
+  renderCalendar();
+  renderSummary();
+}
+
+$("peopleForm").onsubmit = e => {
+  e.preventDefault();
+  const name = $("newName").value.trim();
+  if(!name) return;
+  if(people.some(p=>p.name === name)) {
+    alert("이미 등록된 이름이에요.");
+    return;
+  }
+  const id = Math.max(0,...people.map(p=>p.id))+1;
+  people.push({id, name, color:colors[(people.length)%colors.length]});
+  activeId = id;
+  $("newName").value = "";
+  save(); render();
+};
+
+$("prev").onclick = () => {
+  current.setMonth(current.getMonth()-1);
+  render();
+};
+$("next").onclick = () => {
+  current.setMonth(current.getMonth()+1);
+  render();
+};
+
+load();
+render();
+</script>
+</body>
+</html>
