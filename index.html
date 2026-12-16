@@ -115,8 +115,6 @@ const firebaseConfig = {
   messagingSenderId: "813312063413",
   appId: "1:813312063413:web:e17baa9fa2145170cb4bfc"
 };
-firebase.initializeApp(firebaseConfig);
-const db = firebase.firestore();
 
 const colors = [
   "#f7b8bd", "#a9c9f5", "#a9dfc0",
@@ -129,46 +127,20 @@ let unavailable = {};
 let activeId = 1;
 let now = new Date();
 let current = new Date(now.getFullYear(), now.getMonth(), 1);
+let calendarRef = null;
+let isSyncReady = false;
 
 const $ = id => document.getElementById(id);
 const key = (y, m, d) =>
   `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 
-const calendarRef = db.collection("calendars").doc("shared");
-
 function save() {
-  return calendarRef.set({
-    people,
-    unavailable
-  }).catch(error => {
+  if (!isSyncReady || !calendarRef) return;
+  calendarRef.set({
+    people: people,
+    unavailable: unavailable
+  }, { merge: true }).catch(error => {
     console.error("저장 실패:", error);
-    alert("저장에 실패했어. 인터넷 연결이나 Firestore 권한을 확인해 줘.");
-  });
-}
-
-function load() {
-  calendarRef.onSnapshot(snapshot => {
-    if (snapshot.exists) {
-      const data = snapshot.data() || {};
-      people = Array.isArray(data.people) && data.people.length
-        ? data.people
-        : [{ id: 1, name: "나", color: colors[0] }];
-      unavailable = (data.unavailable && typeof data.unavailable === "object")
-        ? data.unavailable
-        : {};
-    } else {
-      people = [{ id: 1, name: "나", color: colors[0] }];
-      unavailable = {};
-    }
-
-    if (!people.some(p => p.id === activeId)) {
-      activeId = people[0].id;
-    }
-
-    render();
-  }, error => {
-    console.error("불러오기 실패:", error);
-    alert("달력을 불러오지 못했어. 콘솔 에러를 확인해 줘.");
   });
 }
 
@@ -294,25 +266,4 @@ function renderSummary() {
     : "참여자를 추가하거나 일정을 표시해 주세요.";
   box.append(p);
 
-  const strong = document.createElement("strong");
-  strong.textContent = max > 0 ? `${max}명 참석 가능` : "";
-  box.append(strong);
-
-  const details = document.createElement("div");
-  details.style.marginTop = "10px";
-  details.style.fontSize = "13px";
-  details.textContent = results
-    .filter(r => r.count < people.length)
-    .map(r => `${r.day}일: ${r.count}명 가능`)
-    .join(" · ") || "아직 표시된 불가능한 날짜가 없어요.";
-  box.append(details);
-}
-
-function render() {
-  renderPeople();
-  renderCalendar();
-  renderSummary();
-}
-
-$("peopleForm").onsubmit = e => {
-  e.prevent
+  const strong = document.
