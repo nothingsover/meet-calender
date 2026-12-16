@@ -88,9 +88,9 @@ button { cursor: pointer; border: 0; }
   <div class="section">
     <h2>② 불가능한 날짜 선택</h2>
     <div class="calendar-head">
-      <button id="prev">‹</button>
+      <button id="prev" type="button">‹</button>
       <span id="month"></span>
-      <button id="next">›</button>
+      <button id="next" type="button">›</button>
     </div>
     <div class="calendar" id="calendar"></div>
     <div class="legend" id="legend"></div>
@@ -102,6 +102,7 @@ button { cursor: pointer; border: 0; }
     <div class="summary" id="summary"></div>
   </div>
 </div>
+
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -116,44 +117,48 @@ const firebaseConfig = {
 };
 firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
-  const colors = [
+
+const colors = [
   "#f7b8bd", "#a9c9f5", "#a9dfc0",
   "#e7c2f3", "#f4d18b", "#a9dfe2",
   "#f2b99a", "#c4c5f5"
 ];
 
-let people = [{id: 1, name: "나", color: colors[0]}];
+let people = [{ id: 1, name: "나", color: colors[0] }];
 let unavailable = {};
 let activeId = 1;
-let current = new Date();
-current = new Date(current.getFullYear(), current.getMonth(), 1);
+let now = new Date();
+let current = new Date(now.getFullYear(), now.getMonth(), 1);
 
 const $ = id => document.getElementById(id);
-const key = (y,m,d) =>
-  `${y}-${String(m+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+const key = (y, m, d) =>
+  `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 
 const calendarRef = db.collection("calendars").doc("shared");
 
 function save() {
-  calendarRef.set({
-    people: people,
-    unavailable: unavailable
-  }, { merge: true }).catch(error => {
+  return calendarRef.set({
+    people,
+    unavailable
+  }).catch(error => {
     console.error("저장 실패:", error);
-    alert("저장에 실패했어. 인터넷 연결을 확인해 줘.");
+    alert("저장에 실패했어. 인터넷 연결이나 Firestore 권한을 확인해 줘.");
   });
 }
 
 function load() {
   calendarRef.onSnapshot(snapshot => {
     if (snapshot.exists) {
-      const data = snapshot.data();
-      people = data.people || people;
-      unavailable = data.unavailable || {};
-    }
-
-    if (!people.length) {
-      people = [{id: 1, name: "나", color: colors[0]}];
+      const data = snapshot.data() || {};
+      people = Array.isArray(data.people) && data.people.length
+        ? data.people
+        : [{ id: 1, name: "나", color: colors[0] }];
+      unavailable = (data.unavailable && typeof data.unavailable === "object")
+        ? data.unavailable
+        : {};
+    } else {
+      people = [{ id: 1, name: "나", color: colors[0] }];
+      unavailable = {};
     }
 
     if (!people.some(p => p.id === activeId)) {
@@ -163,7 +168,7 @@ function load() {
     render();
   }, error => {
     console.error("불러오기 실패:", error);
-    alert("달력을 불러오지 못했어.");
+    alert("달력을 불러오지 못했어. 콘솔 에러를 확인해 줘.");
   });
 }
 
@@ -173,12 +178,13 @@ function renderPeople() {
 
   people.forEach(p => {
     const btn = document.createElement("button");
+    btn.type = "button";
     btn.className = "person" + (p.id === activeId ? " active" : "");
     btn.style.background = p.color;
     btn.textContent = p.name + (p.id === activeId ? " ✓" : "");
     btn.onclick = () => {
       activeId = p.id;
-      save(); render();
+      render();
     };
     $("people").append(btn);
 
@@ -194,28 +200,28 @@ function renderPeople() {
 function renderCalendar() {
   const y = current.getFullYear();
   const m = current.getMonth();
-  $("month").textContent = `${y}년 ${m+1}월`;
+  $("month").textContent = `${y}년 ${m + 1}월`;
   const cal = $("calendar");
   cal.replaceChildren();
 
-  ["일","월","화","수","목","금","토"].forEach(day => {
+  ["일", "월", "화", "수", "목", "금", "토"].forEach(day => {
     const el = document.createElement("div");
     el.className = "weekday";
     el.textContent = day;
     cal.append(el);
   });
 
-  const first = new Date(y,m,1).getDay();
-  const last = new Date(y,m+1,0).getDate();
+  const first = new Date(y, m, 1).getDay();
+  const last = new Date(y, m + 1, 0).getDate();
 
-  for(let i=0; i<first; i++) {
+  for (let i = 0; i < first; i++) {
     const empty = document.createElement("div");
     empty.className = "day empty";
     cal.append(empty);
   }
 
-  for(let d=1; d<=last; d++) {
-    const dateKey = key(y,m,d);
+  for (let d = 1; d <= last; d++) {
+    const dateKey = key(y, m, d);
     const blocked = unavailable[dateKey] || [];
     const cell = document.createElement("div");
     cell.className = "day";
@@ -230,7 +236,7 @@ function renderCalendar() {
 
     blocked.forEach(id => {
       const person = people.find(p => p.id === id);
-      if(person) {
+      if (person) {
         const tag = document.createElement("div");
         tag.textContent = person.name;
         tag.style.color = "#333";
@@ -244,17 +250,19 @@ function renderCalendar() {
 
     const count = document.createElement("div");
     count.className = "count";
-    count.textContent = `${people.length-blocked.length}명 가능`;
+    count.textContent = `${Math.max(0, people.length - blocked.length)}명 가능`;
     cell.append(count);
 
     cell.onclick = () => {
       const list = unavailable[dateKey] || [];
-      if(list.includes(activeId)) {
+      if (list.includes(activeId)) {
         unavailable[dateKey] = list.filter(id => id !== activeId);
       } else {
         unavailable[dateKey] = [...list, activeId];
       }
-      if(!unavailable[dateKey].length) delete unavailable[dateKey];
+      if (!unavailable[dateKey].length) {
+        delete unavailable[dateKey];
+      }
       save();
       renderCalendar();
       renderSummary();
@@ -266,23 +274,23 @@ function renderCalendar() {
 function renderSummary() {
   const y = current.getFullYear();
   const m = current.getMonth();
-  const last = new Date(y,m+1,0).getDate();
+  const last = new Date(y, m + 1, 0).getDate();
   const results = [];
 
-  for(let d=1; d<=last; d++) {
-    const blocked = unavailable[key(y,m,d)] || [];
-    results.push({day:d, count:people.length-blocked.length});
+  for (let d = 1; d <= last; d++) {
+    const blocked = unavailable[key(y, m, d)] || [];
+    results.push({ day: d, count: Math.max(0, people.length - blocked.length) });
   }
 
-  const max = Math.max(...results.map(r=>r.count));
-  const best = results.filter(r=>r.count===max && max>0);
+  const max = results.length ? Math.max(...results.map(r => r.count)) : 0;
+  const best = results.filter(r => r.count === max && max > 0);
 
   const box = $("summary");
   box.replaceChildren();
 
   const p = document.createElement("div");
   p.textContent = max > 0
-    ? `가장 많은 사람이 가능한 날짜: ${best.map(r=>r.day+"일").join(", ")}`
+    ? `가장 많은 사람이 가능한 날짜: ${best.map(r => r.day + "일").join(", ")}`
     : "참여자를 추가하거나 일정을 표시해 주세요.";
   box.append(p);
 
@@ -294,8 +302,8 @@ function renderSummary() {
   details.style.marginTop = "10px";
   details.style.fontSize = "13px";
   details.textContent = results
-    .filter(r=>r.count < people.length)
-    .map(r=>`${r.day}일: ${r.count}명 가능`)
+    .filter(r => r.count < people.length)
+    .map(r => `${r.day}일: ${r.count}명 가능`)
     .join(" · ") || "아직 표시된 불가능한 날짜가 없어요.";
   box.append(details);
 }
@@ -307,37 +315,4 @@ function render() {
 }
 
 $("peopleForm").onsubmit = e => {
-  e.preventDefault();
-  const name = $("newName").value.trim();
-  if(!name) return;
-  if(people.some(p=>p.name === name)) {
-    alert("이미 등록된 이름이에요.");
-    return;
-  }
-  const id = Math.max(0,...people.map(p=>p.id))+1;
-  people.push({id, name, color:colors[(people.length)%colors.length]});
-  activeId = id;
-  $("newName").value = "";
-  save(); render();
-};
-
-$("prev").onclick = () => {
-  current.setMonth(current.getMonth()-1);
-  render();
-};
-$("next").onclick = () => {
-  current.setMonth(current.getMonth()+1);
-  render();
-};
-
-firebase.auth().signInAnonymously()
-  .then(() => {
-    load();
-  })
-  .catch(error => {
-  console.error("로그인 실패:", error);
-  alert("오류 코드: " + error.code + "\n오류 내용: " + error.message);
-});
-</script>
-</body>
-</html>
+  e.prevent
