@@ -74,9 +74,17 @@ button { cursor: pointer; border: 0; }
 }
 .day:hover { border-color: #aaa; }
 .day.empty { background: transparent; cursor: default; }
+.day.past {
+  background: #eceef4;
+  color: #a0a5b8;
+  cursor: not-allowed;
+  opacity: 0.75;
+}
+.day.past:hover { border-color: transparent; }
 .day .number { font-size: 14px; }
 .day .names { font-size: 10px; margin-top: 6px; line-height: 1.4; overflow-wrap: anywhere; }
 .day .count { font-size: 10px; margin-top: 4px; color: #555; }
+.day.past .count { color: #a0a5b8; }
 .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; }
 .legend span { font-size: 12px; display: flex; align-items: center; gap: 5px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
@@ -129,7 +137,7 @@ button { cursor: pointer; border: 0; }
     </div>
     <div class="calendar" id="calendar"></div>
     <div class="legend" id="legend"></div>
-    <p class="note">날짜를 다시 누르면 표시가 취소됩니다.</p>
+    <p class="note">오늘 이전 날짜는 선택할 수 없으며, 가능한 날짜를 다시 누르면 표시가 취소됩니다.</p>
   </div>
 
   <div class="section">
@@ -359,192 +367,4 @@ function renderCalendar() {
   });
 
   const first = new Date(y, m, 1).getDay();
-  const last = new Date(y, m + 1, 0).getDate();
-
-  for (let i = 0; i < first; i++) {
-    const empty = document.createElement("div");
-    empty.className = "day empty";
-    cal.append(empty);
-  }
-
-  for (let d = 1; d <= last; d++) {
-    const dateKey = key(y, m, d);
-    const blocked = unavailable[dateKey] || [];
-    const cell = document.createElement("div");
-    cell.className = "day";
-
-    const number = document.createElement("div");
-    number.className = "number";
-    number.textContent = d;
-    cell.append(number);
-
-    const names = document.createElement("div");
-    names.className = "names";
-
-    blocked.forEach(id => {
-      const person = people.find(p => p.id === id);
-      if (person) {
-        const tag = document.createElement("div");
-        tag.textContent = person.name;
-        tag.style.color = "#333";
-        tag.style.background = person.color;
-        tag.style.borderRadius = "4px";
-        tag.style.marginTop = "2px";
-        names.append(tag);
-      }
-    });
-    cell.append(names);
-
-    const availableCount = people.filter(p => !blocked.includes(p.id)).length;
-    const count = document.createElement("div");
-    count.className = "count";
-    count.textContent = `${availableCount}명 가능`;
-    cell.append(count);
-
-    cell.onclick = () => {
-      if (!activeId || !people.some(p => p.id === activeId)) {
-        alert("먼저 참여자를 추가하거나 선택해 주세요.");
-        return;
-      }
-      const list = unavailable[dateKey] || [];
-      if (list.includes(activeId)) {
-        unavailable[dateKey] = list.filter(id => id !== activeId);
-      } else {
-        unavailable[dateKey] = [...list, activeId];
-      }
-      if (!unavailable[dateKey].length) {
-        delete unavailable[dateKey];
-      }
-      renderCalendar();
-      renderSummary();
-      save();
-    };
-    cal.append(cell);
-  }
-}
-
-function renderSummary() {
-  const y = current.getFullYear();
-  const m = current.getMonth();
-  const last = new Date(y, m + 1, 0).getDate();
-  const box = $("summary");
-  box.replaceChildren();
-
-  const allSection = document.createElement("div");
-  allSection.className = "summary-all";
-
-  if (!people.length) {
-    allSection.textContent = "참여자를 추가하면 참석 가능 인원과 날짜를 확인할 수 있어요.";
-    box.append(allSection);
-    return;
-  }
-
-  const allAvailableDays = [];
-  const dayRows = [];
-
-  for (let d = 1; d <= last; d++) {
-    const blocked = unavailable[key(y, m, d)] || [];
-    const availablePeople = people.filter(p => !blocked.includes(p.id));
-    if (availablePeople.length === people.length) {
-      allAvailableDays.push(`${d}일`);
-    }
-    dayRows.push({
-      day: d,
-      availableNames: availablePeople.map(p => p.name),
-      count: availablePeople.length
-    });
-  }
-
-  const titleEl = document.createElement("strong");
-  titleEl.textContent = "모든 사람이 참석 가능한 날짜: ";
-  const daysText = document.createElement("span");
-  daysText.textContent = allAvailableDays.length
-    ? allAvailableDays.join(", ")
-    : "이번 달에는 전원 참석 가능한 날짜가 없어요.";
-  allSection.append(titleEl, daysText);
-  box.append(allSection);
-
-  const listEl = document.createElement("div");
-  listEl.className = "day-list";
-
-  dayRows.forEach(item => {
-    const row = document.createElement("div");
-    row.className = "day-item";
-
-    const dayBold = document.createElement("strong");
-    dayBold.textContent = `${m + 1}월 ${item.day}일 (${item.count}/${people.length}명): `;
-
-    const namesSpan = document.createElement("span");
-    namesSpan.textContent = item.availableNames.length
-      ? item.availableNames.join(", ")
-      : "참석 가능 인원 없음";
-
-    row.append(dayBold, namesSpan);
-    listEl.append(row);
-  });
-
-  box.append(listEl);
-}
-
-function render() {
-  renderRoomLabel();
-  renderPeople();
-  renderCalendar();
-  renderSummary();
-}
-
-$("roomForm").onsubmit = e => {
-  e.preventDefault();
-  const nextName = $("roomInput").value.trim();
-  if (!nextName) return;
-  $("roomInput").value = "";
-  subscribeRoom(nextName);
-};
-
-$("peopleForm").onsubmit = e => {
-  e.preventDefault();
-  const name = $("newName").value.trim();
-  if (!name) return;
-  if (people.some(p => p.name === name)) {
-    alert("이미 등록된 이름이에요.");
-    return;
-  }
-  const id = Math.max(0, ...people.map(p => p.id)) + 1;
-  people.push({ id, name, color: colors[people.length % colors.length] });
-  activeId = id;
-  $("newName").value = "";
-  render();
-  save();
-};
-
-$("prev").onclick = () => {
-  current = new Date(current.getFullYear(), current.getMonth() - 1, 1);
-  render();
-};
-$("next").onclick = () => {
-  current = new Date(current.getFullYear(), current.getMonth() + 1, 1);
-  render();
-};
-
-render();
-
-try {
-  firebase.initializeApp(firebaseConfig);
-  db = firebase.firestore();
-
-  firebase.auth().signInAnonymously()
-    .then(() => {
-      isSyncReady = true;
-      subscribeRoom(roomName);
-    })
-    .catch(error => {
-      console.error("익명 로그인 오류:", error);
-      setStatus("로그인 오류: " + error.code + " (" + error.message + ")");
-    });
-} catch (error) {
-  console.error("Firebase 초기화 오류:", error);
-  setStatus("초기화 오류: " + error.message);
-}
-</script>
-</body>
-</html>
+  const last = new Date(y, m +
